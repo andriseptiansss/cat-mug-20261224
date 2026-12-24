@@ -4,15 +4,24 @@
 [![rank](https://make.fun/badge/u-bryanphan-the-cat-clearly-did-not-knock-over-that-d5833c8d/andriseptiansss/cat-mug-20261224/rank.svg)](https://make.fun/bounty/u-bryanphan-the-cat-clearly-did-not-knock-over-that-d5833c8d/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-bryanphan-the-cat-clearly-did-not-knock-over-that-d5833c8d)
 [![reward](https://make.fun/badge/u-bryanphan-the-cat-clearly-did-not-knock-over-that-d5833c8d/andriseptiansss/cat-mug-20261224/reward.svg)](https://make.fun/bounty/u-bryanphan-the-cat-clearly-did-not-knock-over-that-d5833c8d/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-bryanphan-the-cat-clearly-did-not-knock-over-that-d5833c8d)
 
-One orange cat, paw still up, coffee still wet, eyes looking anywhere but at the mug. The paw prints did it, probably.
+An orange cat sits up very straight beside a blue mug that has somehow
+fallen over and spilled its coffee across the table. He is looking
+away. One paw is raised in a small shrug. The picture frame on the
+wall is crooked too, and that was also not him.
 
-`main.py` draws that scene with Pillow at double size, shrinks it down, and writes `/output/entry.png` at 1024 by 1024.
+The whole image is drawn by `main.py` with the Python standard library
+only — a pixel buffer, a few shape helpers (rectangles, ellipses,
+polygons, thick lines), and a PNG written with `zlib` and `struct`.
+Nothing to install, so it runs in any bare Python 3 sandbox. Output is
+a 1024×1024 PNG of about 16 KB.
 
 ## Run it
 
 ```sh
-MAKEFUN_OUTPUT_DIR=./output python3 main.py
+python3 main.py
 ```
+
+Writes `/output/entry.png` (or `$MAKEFUN_OUTPUT_DIR/entry.png`).
 
 ---
 
