@@ -1,243 +1,196 @@
+"""A cat who clearly did not knock over that mug.
+
+Standard library only: the picture is drawn into a pixel buffer with
+small shape helpers (rectangles, ellipses, polygons, thick lines) and
+written out as a PNG with zlib + struct, so the program runs anywhere
+Python 3 does, with nothing to install.
+"""
+
+import math
 import os
+import struct
+import zlib
 
-S = 2  # supersample: draw at 2048, shrink to the 1024 gate size
+W = H = 1024
 
 
-def draw():
-    from PIL import Image, ImageDraw, ImageFilter
+class Canvas:
+    def __init__(self, color):
+        self.px = bytearray(bytes(color) * W * H)
 
-    W = 1024 * S
-    img = Image.new("RGB", (W, W), (246, 231, 205))
-    d = ImageDraw.Draw(img, "RGBA")
+    def set(self, x, y, color):
+        if 0 <= x < W and 0 <= y < H:
+            i = (y * W + x) * 3
+            self.px[i:i + 3] = bytes(color)
 
-    def sc(v):
-        return v * S
+    def rect(self, x0, y0, x1, y1, color):
+        row = bytes(color) * (x1 - x0)
+        for y in range(max(0, y0), min(H, y1)):
+            i = (y * W + max(0, x0)) * 3
+            self.px[i:i + len(row)] = row
 
-    def box(x0, y0, x1, y1):
-        return [sc(x0), sc(y0), sc(x1), sc(y1)]
+    def ellipse(self, cx, cy, rx, ry, color):
+        for y in range(int(cy - ry), int(cy + ry) + 1):
+            t = (y - cy) / ry
+            if abs(t) > 1:
+                continue
+            dx = rx * math.sqrt(1 - t * t)
+            self.rect(int(cx - dx), y, int(cx + dx) + 1, y + 1, color)
 
-    def ell(x0, y0, x1, y1, **kw):
-        d.ellipse(box(x0, y0, x1, y1), **kw)
+    def polygon(self, points, color):
+        ys = [p[1] for p in points]
+        for y in range(int(min(ys)), int(max(ys)) + 1):
+            nodes = []
+            for (x1, y1), (x2, y2) in zip(points, points[1:] + points[:1]):
+                if (y1 <= y < y2) or (y2 <= y < y1):
+                    nodes.append(x1 + (y - y1) * (x2 - x1) / (y2 - y1))
+            nodes.sort()
+            for a, b in zip(nodes[::2], nodes[1::2]):
+                self.rect(int(a), y, int(b) + 1, y + 1, color)
 
-    def circ(cx, cy, r, **kw):
-        ell(cx - r, cy - r, cx + r, cy + r, **kw)
+    def line(self, x1, y1, x2, y2, width, color):
+        steps = int(max(abs(x2 - x1), abs(y2 - y1))) + 1
+        for s in range(steps + 1):
+            x = x1 + (x2 - x1) * s / steps
+            y = y1 + (y2 - y1) * s / steps
+            self.ellipse(x, y, width / 2, width / 2, color)
 
-    def line(pts, fill, w):
-        d.line([(sc(x), sc(y)) for x, y in pts], fill=fill, width=sc(w), joint="curve")
+    def save_png(self, path):
+        raw = b"".join(
+            b"\x00" + bytes(self.px[y * W * 3:(y + 1) * W * 3])
+            for y in range(H))
 
-    def poly(pts, **kw):
-        d.polygon([(sc(x), sc(y)) for x, y in pts], **kw)
+        def chunk(tag, data):
+            return (struct.pack(">I", len(data)) + tag + data
+                    + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
 
-    def arc(bb, a0, a1, fill, w):
-        d.arc(box(*bb), a0, a1, fill=fill, width=sc(w))
+        png = (b"\x89PNG\r\n\x1a\n"
+               + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
+               + chunk(b"IDAT", zlib.compress(raw, 9))
+               + chunk(b"IEND", b""))
+        with open(path, "wb") as fh:
+            fh.write(png)
 
-    # ---- kitchen wall, warm morning gradient ----
-    for y in range(730):
-        t = y / 730
-        c = (int(250 - 26 * t), int(236 - 34 * t), int(208 - 44 * t))
-        d.line([(0, sc(y)), (W, sc(y))], fill=c, width=S)
-    # teal tile backsplash
-    d.rectangle(box(0, 585, 1024, 735), fill=(122, 178, 168))
-    for x in range(0, 1025, 128):
-        line([(x, 585), (x, 735)], (96, 152, 143, 160), 4)
-    line([(0, 660), (1024, 660)], (96, 152, 143, 160), 4)
-    line([(0, 585), (1024, 585)], (84, 138, 130), 6)
 
-    # window, top right, sun coming in
-    d.rounded_rectangle(box(742, 58, 968, 330), radius=sc(18), fill=(255, 248, 220), outline=(146, 104, 70), width=sc(12))
-    circ(895, 128, 42, fill=(255, 205, 92))
-    line([(855, 58), (855, 330)], (146, 104, 70), 9)
-    line([(742, 194), (968, 194)], (146, 104, 70), 9)
-    poly([(742, 330), (968, 330), (1024, 735), (560, 735)], fill=(255, 238, 190, 52))
+# Palette
+WALL = (246, 231, 205)
+WALL_SHADE = (238, 218, 188)
+TABLE = (150, 96, 58)
+TABLE_DARK = (122, 74, 42)
+ORANGE = (240, 140, 52)
+ORANGE_DARK = (205, 105, 32)
+CREAM = (255, 244, 224)
+PINK = (244, 150, 160)
+INK = (43, 32, 28)
+MUG = (46, 130, 170)
+MUG_DARK = (32, 100, 135)
+COFFEE = (92, 52, 30)
+COFFEE_LIGHT = (128, 78, 44)
+WHITE = (255, 255, 255)
 
-    # crooked picture on the wall, knocked askew by nobody in particular
-    poly([(78, 92), (268, 66), (292, 238), (102, 264)], fill=(120, 82, 54))
-    poly([(96, 108), (254, 86), (274, 222), (116, 244)], fill=(190, 222, 214))
-    circ(150, 150, 24, fill=(255, 205, 92))
-    poly([(96, 232), (170, 158), (224, 214), (252, 186), (274, 222), (116, 244)], fill=(96, 150, 120))
 
-    # ---- table ----
-    for y in range(735, 1024):
-        t = (y - 735) / 289
-        c = (int(176 - 42 * t), int(122 - 30 * t), int(76 - 18 * t))
-        d.line([(0, sc(y)), (W, sc(y))], fill=c, width=S)
-    line([(0, 735), (1024, 735)], (120, 78, 44), 7)
-    for x, y in [(-80, 1024), (220, 1024), (520, 1024), (820, 1024), (1120, 1024)]:
-        line([(512 + (x - 512) * 0.55, 735), (x, y)], (128, 84, 48, 110), 4)
-    line([(0, 838), (1024, 838)], (128, 84, 48, 70), 3)
-    line([(0, 938), (1024, 938)], (128, 84, 48, 70), 3)
+def draw_cat(c):
+    # Tail curling low around the right side, striped tip.
+    c.line(560, 845, 690, 875, 62, ORANGE)
+    c.line(690, 875, 725, 800, 58, ORANGE)
+    c.line(725, 800, 718, 745, 54, ORANGE_DARK)
+    # Body: proud upright pear.
+    c.ellipse(420, 700, 215, 235, ORANGE)
+    c.ellipse(420, 745, 130, 165, CREAM)          # chest/belly
+    # Haunches and front legs.
+    c.ellipse(255, 855, 105, 80, ORANGE)
+    c.ellipse(585, 855, 105, 80, ORANGE)
+    c.rect(345, 720, 400, 905, ORANGE)
+    c.rect(445, 720, 500, 905, ORANGE)
+    c.ellipse(372, 905, 52, 30, CREAM)            # paws
+    c.ellipse(472, 905, 52, 30, CREAM)
+    for x in (352, 372, 392, 452, 472, 492):      # toe lines
+        c.line(x, 890, x, 915, 5, ORANGE_DARK)
+    # Body stripes.
+    for i, y in enumerate((600, 650, 700)):
+        c.line(232, y, 300, y + 18, 16, ORANGE_DARK)
+        c.line(608, y, 540, y + 18, 16, ORANGE_DARK)
+    # Head.
+    c.polygon([(300, 330), (285, 165), (415, 255)], ORANGE)   # ears
+    c.polygon([(540, 330), (555, 165), (425, 255)], ORANGE)
+    c.polygon([(318, 300), (308, 205), (390, 262)], PINK)
+    c.polygon([(522, 300), (532, 205), (450, 262)], PINK)
+    c.ellipse(420, 395, 185, 160, ORANGE)
+    c.ellipse(420, 460, 105, 78, CREAM)           # muzzle
+    for x in (380, 420, 460):                     # forehead stripes
+        c.line(x, 248, x, 300, 14, ORANGE_DARK)
+    # Innocent eyes, glancing away from the mug (to the left).
+    for cx in (350, 490):
+        c.ellipse(cx, 385, 42, 48, WHITE)
+        c.ellipse(cx - 16, 392, 20, 30, INK)
+        c.ellipse(cx - 23, 378, 7, 10, WHITE)
+    # Raised innocent brows.
+    c.line(312, 322, 382, 308, 10, ORANGE_DARK)
+    c.line(458, 308, 528, 322, 10, ORANGE_DARK)
+    # Nose and small flat mouth: nothing to see here.
+    c.polygon([(402, 448), (438, 448), (420, 468)], PINK)
+    c.line(420, 468, 420, 482, 6, INK)
+    c.line(420, 482, 398, 490, 6, INK)
+    c.line(420, 482, 442, 490, 6, INK)
+    # Whiskers.
+    for dy in (-14, 0, 14):
+        c.line(300, 455 + dy, 195, 445 + dy * 2, 5, WHITE)
+        c.line(540, 455 + dy, 645, 445 + dy * 2, 5, WHITE)
+    # One paw raised in a shrug.
+    c.line(575, 640, 665, 540, 58, ORANGE)
+    c.ellipse(678, 522, 46, 42, CREAM)
+    for x in (655, 678, 700):
+        c.line(x, 495, x, 522, 5, ORANGE_DARK)
 
-    # soft shadows
-    shadow = Image.new("RGBA", (W, W), (0, 0, 0, 0))
-    sd = ImageDraw.Draw(shadow)
-    sd.ellipse(box(150, 842, 640, 930), fill=(70, 38, 18, 110))
-    sd.ellipse(box(610, 838, 965, 918), fill=(70, 38, 18, 120))
-    img.paste(Image.alpha_composite(img.convert("RGBA"), shadow.filter(ImageFilter.GaussianBlur(sc(14)))).convert("RGB"), (0, 0))
-    d = ImageDraw.Draw(img, "RGBA")
 
-    ORANGE = (238, 140, 52)
-    ORANGE_D = (204, 104, 34)
-    ORANGE_DD = (168, 78, 26)
-    CREAM = (255, 240, 214)
-    PINK = (244, 150, 150)
-
-    # tail is drawn after the body, curled round the front (see below)
-
-    # ---- body, sitting very upright and very calm ----
-    poly([(262, 520), (548, 520), (612, 856), (566, 892), (244, 892), (198, 856)], fill=ORANGE)
-    ell(198, 500, 612, 900, fill=ORANGE)
-    # haunches
-    ell(196, 690, 356, 900, fill=ORANGE)
-    ell(452, 690, 614, 900, fill=ORANGE)
-    ell(214, 724, 330, 884, fill=(244, 156, 70))
-    ell(480, 724, 596, 884, fill=(244, 156, 70))
-    # cream chest
-    ell(318, 540, 492, 888, fill=CREAM)
-    poly([(405, 548), (492, 640), (470, 888), (340, 888), (318, 640)], fill=CREAM)
-    # body stripes
-    for x, y, ln in [(252, 600, 46), (240, 668, 52), (556, 600, 46), (568, 668, 52)]:
-        line([(x, y), (x + (ln if x < 405 else -ln), y + 16)], ORANGE_D, 14)
-
-    # both front legs down, paws planted, one of them wet
-    d.rounded_rectangle(box(330, 700, 392, 886), radius=sc(30), fill=ORANGE)
-    d.rounded_rectangle(box(420, 700, 482, 886), radius=sc(30), fill=ORANGE)
-    ell(316, 848, 408, 902, fill=CREAM)
-    ell(406, 848, 498, 902, fill=CREAM)
-    for x in (338, 362, 386, 428, 452, 476):
-        line([(x, 866), (x, 888)], ORANGE_D, 5)
-    ell(330, 882, 398, 904, fill=(92, 50, 26, 190))  # wet paw
-    # toe lines on the haunch feet
-    for x in (248, 276, 536, 564):
-        line([(x, 852), (x, 878)], ORANGE_D, 5)
-
-    # ---- tail, curled round the front, tip dipped in the evidence ----
-    tail_pts = [(238, 800), (186, 830), (158, 868), (180, 902), (258, 922), (380, 928), (500, 920), (588, 894)]
-    line(tail_pts, ORANGE_DD, 50)
-    line(tail_pts, ORANGE, 40)
-    line([(238, 792), (192, 822), (170, 860), (192, 892), (262, 910), (380, 915), (496, 906), (582, 884)], (244, 156, 70), 22)
-    for x, y in [(300, 922), (430, 918)]:
-        line([(x, y - 13), (x + 7, y + 12)], ORANGE_DD, 11)
-    circ(592, 890, 25, fill=ORANGE)
-    ell(570, 878, 616, 908, fill=(92, 50, 26))  # coffee-dipped tail tip
-
-    # raised paw, frozen mid-oath, nowhere near the mug, honest
-    line([(500, 660), (612, 574)], ORANGE, 58)
-    line([(500, 652), (606, 570)], (244, 156, 70), 40)
-    circ(638, 556, 46, fill=CREAM)
-    for dx, dy in [(-30, -26), (-8, -38), (16, -34), (34, -16)]:
-        circ(638 + dx, 556 + dy, 15, fill=CREAM)
-        circ(638 + dx, 556 + dy, 7, fill=PINK)
-    circ(638, 566, 17, fill=PINK)
-    # one guilty droplet falling off the raised paw
-    poly([(630, 614), (638, 634), (646, 614)], fill=(92, 50, 26))
-    circ(638, 636, 9, fill=(92, 50, 26))
-    circ(620, 668, 5, fill=(92, 50, 26, 200))
-
-    # ---- head ----
-    # ears
-    poly([(248, 268), (262, 96), (392, 190)], fill=ORANGE)
-    poly([(562, 268), (548, 96), (418, 190)], fill=ORANGE)
-    poly([(276, 238), (284, 140), (360, 198)], fill=PINK)
-    poly([(534, 238), (526, 140), (450, 198)], fill=PINK)
-    # cheek fluff + skull
-    poly([(216, 380), (196, 500), (262, 478), (238, 560), (330, 520)], fill=ORANGE)
-    poly([(594, 380), (614, 500), (548, 478), (572, 560), (480, 520)], fill=ORANGE)
-    ell(212, 168, 598, 572, fill=ORANGE)
-    ell(238, 196, 572, 540, fill=(242, 150, 62))
-    # forehead stripes
-    for x in (348, 405, 462):
-        line([(x, 196), (x + (10 if x < 405 else -10 if x > 405 else 0), 252)], ORANGE_DD, 15)
-    for x, y in [(248, 380), (562, 380), (256, 440), (554, 440)]:
-        line([(x, y), (x + (44 if x < 405 else -44), y + 10)], ORANGE_D, 12)
-    # muzzle
-    ell(300, 404, 510, 556, fill=CREAM)
-    ell(330, 380, 480, 500, fill=CREAM)
-    # nose + tiny flat mouth that says nothing
-    poly([(384, 452), (426, 452), (405, 476)], fill=(222, 104, 112))
-    line([(405, 476), (405, 494)], ORANGE_DD, 6)
-    arc((362, 470, 405, 512), 20, 130, ORANGE_DD, 6)
-    arc((405, 470, 448, 512), 50, 160, ORANGE_DD, 6)
-    # coffee on the chin, somehow
-    circ(438, 528, 10, fill=(92, 50, 26))
-    circ(452, 514, 6, fill=(92, 50, 26))
-    # whiskers
-    for y0, y1 in [(452, 438), (472, 472), (492, 508)]:
-        line([(322, y0), (196, y1)], (255, 252, 244, 220), 5)
-        line([(488, y0), (614, y1)], (255, 252, 244, 220), 5)
-    # raised brows
-    arc((272, 252, 378, 330), 195, 330, ORANGE_DD, 11)
-    arc((432, 252, 538, 330), 210, 345, ORANGE_DD, 11)
-    # huge innocent eyes, glancing away from the mug
-    for cx in (326, 484):
-        ell(cx - 58, 296, cx + 58, 430, fill=(255, 255, 250), outline=ORANGE_DD, width=sc(6))
-        circ(cx - 20, 352, 40, fill=(86, 160, 92))
-        circ(cx - 20, 352, 40, outline=(44, 96, 52), width=sc(5))
-        ell(cx - 34, 316, cx - 6, 388, fill=(24, 24, 28))
-        circ(cx - 36, 330, 13, fill=(255, 255, 255))
-        circ(cx - 8, 372, 6, fill=(255, 255, 255, 220))
-    # eyelid lines, wide open
-    arc((266, 288, 386, 438), 180, 345, ORANGE_DD, 8)
-    arc((424, 288, 544, 438), 195, 360, ORANGE_DD, 8)
-
-    # ---- the mug, on its side, still rocking ----
-    # handle, looped up in the air off the top side of the mug
-    arc((806, 612, 944, 796), 180, 360, (158, 42, 44), 34)
-    arc((806, 612, 944, 796), 180, 360, (204, 72, 64), 20)
-    arc((820, 626, 930, 782), 195, 330, (232, 120, 104), 7)
-    # body lying down, mouth to the left
-    poly([(688, 726), (902, 700), (922, 862), (700, 886)], fill=(204, 72, 64))
-    poly([(688, 726), (902, 700), (910, 768), (694, 790)], fill=(222, 92, 80))
-    poly([(700, 830), (916, 806), (922, 862), (700, 886)], fill=(168, 48, 48))
-    # cream band + dots
-    poly([(792, 712), (838, 708), (848, 874), (800, 878)], fill=CREAM)
-    for x, y in [(818, 756), (824, 806), (830, 850)]:
-        circ(x, y, 11, fill=(204, 72, 64))
-    # base end
-    ell(884, 698, 940, 866, fill=(178, 52, 52))
-    ell(896, 720, 934, 844, fill=(196, 64, 58))
-    # open mouth with coffee still in it
-    ell(652, 718, 728, 894, fill=CREAM)
-    ell(664, 734, 720, 878, fill=(92, 50, 26))
-    ell(674, 752, 712, 856, fill=(118, 68, 34))
-    arc((664, 734, 720, 878), 90, 270, (255, 240, 214), 7)
-    # steam wisps rising off the fresh spill
-    import math
-    for x0, y0, ph in [(700, 700, 0.0), (762, 684, 1.7)]:
-        pts = [(x0 + 14 * math.sin(ph + t / 26.0), y0 - t) for t in range(0, 118, 4)]
-        line(pts, (255, 255, 255, 165), 10)
-
-    # ---- the spill, spreading straight to the cat ----
-    COFFEE = (92, 50, 26)
-    for bb in [(560, 858, 760, 942), (452, 876, 660, 958), (620, 838, 820, 922),
-               (392, 896, 540, 962), (700, 884, 884, 950)]:
-        ell(*bb, fill=COFFEE)
-    for bb in [(580, 868, 720, 922), (486, 890, 620, 940)]:
-        ell(*bb, fill=(118, 68, 34))
-    # glossy highlights, short and flat on the surface
-    line([(624, 876), (676, 871)], (255, 226, 190, 170), 7)
-    line([(512, 906), (556, 902)], (255, 226, 190, 140), 6)
-    line([(748, 906), (790, 902)], (255, 226, 190, 120), 6)
-    # droplets
-    for x, y, r in [(540, 852, 11), (872, 928, 11), (918, 896, 8)]:
-        circ(x, y, r, fill=COFFEE)
-    # wet paw prints on the dry table, walking away from the puddle
-    # straight toward one particular cat
-    for x, y, s in [(640, 986, 0.9), (530, 994, 0.82), (428, 982, 0.75)]:
-        ell(x - 19 * s, y - 11 * s, x + 19 * s, y + 15 * s, fill=(86, 46, 22, 225))
-        for dx, dy in [(-23, -20), (-8, -27), (8, -27), (23, -20)]:
-            circ(x + dx * s, y + dy * s, 7.5 * s, fill=(86, 46, 22, 225))
-
-    img = img.resize((1024, 1024), Image.LANCZOS)
-    return img
+def draw_mug_and_spill(c):
+    # Coffee puddle spreading from the fallen mug toward the cat.
+    c.ellipse(800, 918, 195, 40, COFFEE)
+    c.ellipse(665, 932, 105, 26, COFFEE)
+    c.ellipse(905, 900, 80, 24, COFFEE_LIGHT)
+    for x, y, r in ((605, 895, 12), (572, 922, 8), (950, 932, 10),
+                    (725, 958, 8), (860, 955, 9)):
+        c.ellipse(x, y, r, r * 0.6, COFFEE)
+    # Handle first: a loop rising above where the body will sit, so
+    # the body drawn next covers its feet and it reads as attached.
+    for t in range(0, 181, 6):
+        a = math.radians(t)
+        x = 852 + 58 * math.cos(a)
+        y = 752 - 82 * math.sin(a)
+        c.ellipse(x, y, 16, 16, MUG)
+    c.ellipse(852, 738, 40, 52, WALL)             # loop hole
+    # Mug on its side: tapered body, open rim toward the cat.
+    c.polygon([(745, 720), (905, 760), (890, 895), (730, 855)], MUG)
+    c.polygon([(745, 720), (905, 760), (900, 800), (740, 762)], MUG_DARK)
+    c.ellipse(742, 788, 34, 70, WHITE)            # rim highlight
+    c.ellipse(742, 788, 26, 60, MUG_DARK)         # open mouth
+    c.ellipse(740, 788, 16, 46, COFFEE)           # coffee inside
+    c.ellipse(828, 822, 30, 30, WHITE)            # spot on the mug
+    # Drips running off the table edge.
+    c.line(885, 940, 885, 1012, 15, COFFEE)
+    c.line(795, 950, 795, 998, 11, COFFEE)
 
 
 def main():
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    os.makedirs(out_dir, exist_ok=True)
-    img = draw()
-    path = os.path.join(out_dir, "entry.png")
-    img.save(path, optimize=True)
-    print(path, img.size, os.path.getsize(path))
+    c = Canvas(WALL)
+    c.rect(0, 0, W, 120, WALL_SHADE)
+    # A crooked picture frame on the wall, also not his fault.
+    c.polygon([(90, 110), (330, 80), (350, 300), (110, 330)], TABLE_DARK)
+    c.polygon([(115, 132), (312, 106), (328, 282), (132, 308)], (190, 220, 235))
+    c.ellipse(225, 185, 42, 42, (250, 205, 80))
+    c.polygon([(132, 308), (220, 220), (290, 300), (328, 282)], (120, 180, 110))
+    # Table.
+    c.rect(0, 880, W, H, TABLE)
+    c.rect(0, 880, W, 900, TABLE_DARK)
+    for y in (930, 975):
+        c.line(0, y, W, y, 4, TABLE_DARK)
+    # Soft shadow under the cat.
+    c.ellipse(430, 925, 280, 42, (128, 80, 46))
+    draw_mug_and_spill(c)
+    draw_cat(c)
+    out = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    os.makedirs(out, exist_ok=True)
+    c.save_png(os.path.join(out, "entry.png"))
 
 
 if __name__ == "__main__":
